@@ -1,0 +1,17 @@
+node_modules
+dist
+coverage
+data
+tests
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+README.md
+.vscode
+.idea

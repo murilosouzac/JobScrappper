@@ -1,0 +1,36 @@
+{
+  "name": "jobwatcher",
+  "version": "1.0.0",
+  "private": true,
+  "description": "MVP de monitoramento automático de vagas da Inside Systems com notificações no Telegram.",
+  "type": "module",
+  "main": "dist/index.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "scan": "tsx src/index.ts --once",
+    "start:once": "node dist/index.js --once",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "axios": "^1.23.0",
+    "better-sqlite3": "^13.2.0",
+    "cheerio": "^1.2.0",
+    "dotenv": "^18.0.10",
+    "node-cron": "^4.6.2",
+    "playwright": "^1.66.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

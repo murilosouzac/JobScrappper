@@ -1,0 +1,24 @@
+# Dependências e build
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Ambiente e segredos
+.env
+.env.*
+!.env.example
+
+# Banco de dados local (o diretório data/ é preservado via .gitkeep)
+data/*
+!data/.gitkeep
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Logs e arquivos temporários
+*.log
+npm-debug.log*
+.DS_Store
+.vscode/
+.idea/

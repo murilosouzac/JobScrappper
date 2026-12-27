@@ -1,0 +1,36 @@
+services:
+  jobwatcher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: jobwatcher:local
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    environment:
+      NODE_ENV: production
+      SCAN_INTERVAL_HOURS: "${SCAN_INTERVAL_HOURS:-6}"
+      TARGET_COMPANY: "${TARGET_COMPANY:-Inside Systems}"
+      TARGET_URL: "${TARGET_URL:-https://talentus.insidesistemas.ai/carreiras}"
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
+      REQUEST_TIMEOUT_MS: "${REQUEST_TIMEOUT_MS:-20000}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+      # Dentro do container o banco e os diagnósticos ficam no volume persistente.
+      DATABASE_PATH: /app/data/jobwatcher.sqlite
+      DIAGNOSTICS_DIR: /app/data/diagnostics
+      PLAYWRIGHT_HEADLESS: "${PLAYWRIGHT_HEADLESS:-true}"
+      BROWSER_CDP_URL: "${BROWSER_CDP_URL:-}"
+      TIMEZONE: "${TIMEZONE:-America/Sao_Paulo}"
+      RUN_ON_START: "${RUN_ON_START:-true}"
+    volumes:
+      - jobwatcher_data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  jobwatcher_data:
+    name: jobwatcher_data
