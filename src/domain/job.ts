@@ -75,6 +75,9 @@ export type JobChange =
   | 'modality'
   | 'contractType'
   | 'publishedAt'
+  | 'sourceUrl'
+  | 'category'
+  | 'classification'
   | 'externalId'
   | 'reactivated';
 

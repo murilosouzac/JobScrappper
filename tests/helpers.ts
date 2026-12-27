@@ -155,6 +155,7 @@ export function makeJobRecord(overrides: Partial<JobRecord> = {}): JobRecord {
   return {
     id: 1,
     company: 'Inside Systems',
+    sourceUrl: 'https://talentus.insidesistemas.ai/carreiras',
     title: 'Desenvolvedor(a) Backend Júnior',
     url: 'https://talentus.insidesistemas.ai/vaga/900001',
     urlNormalized: 'https://talentus.insidesistemas.ai/vaga/900001',
@@ -163,6 +164,9 @@ export function makeJobRecord(overrides: Partial<JobRecord> = {}): JobRecord {
     location: 'Chapecó - SC',
     modality: 'Híbrido',
     contractType: 'CLT',
+    category: 'Desenvolvimento',
+    classification: 'IT',
+    classificationReason: 'Fixture de teste classificada como TI.',
     publishedAt: null,
     firstSeenAt: now,
     lastSeenAt: now,

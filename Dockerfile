@@ -6,11 +6,6 @@
 FROM node:22-bookworm-slim AS builder
 WORKDIR /app
 
-# Ferramentas necessárias caso o better-sqlite3 precise ser compilado do zero.
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends python3 make g++ \
-  && rm -rf /var/lib/apt/lists/*
-
 COPY package.json package-lock.json ./
 RUN npm ci
 
@@ -23,10 +18,6 @@ RUN npm run build
 # ---------------------------------------------------------------------------
 FROM node:22-bookworm-slim AS prod-deps
 WORKDIR /app
-
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends python3 make g++ \
-  && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
@@ -55,7 +46,6 @@ FROM node:22-bookworm-slim AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production \
-    DATABASE_PATH=/app/data/jobwatcher.sqlite \
     DIAGNOSTICS_DIR=/app/data/diagnostics \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     PLAYWRIGHT_HEADLESS=true

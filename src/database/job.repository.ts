@@ -1,9 +1,15 @@
-import type { DbConnection } from './client.js';
-import type { JobRecord, JobStatus, NotificationStatus } from '../domain/job.js';
+import type { Queryable } from './client.js';
+import type {
+  JobClassification,
+  JobRecord,
+  JobStatus,
+  NotificationStatus,
+} from '../domain/job.js';
 
 interface JobRow {
   id: number;
   company: string;
+  source_url: string | null;
   title: string;
   url: string;
   url_normalized: string;
@@ -12,6 +18,9 @@ interface JobRow {
   location: string | null;
   modality: string | null;
   contract_type: string | null;
+  category: string | null;
+  classification: JobClassification;
+  classification_reason: string | null;
   published_at: string | null;
   first_seen_at: string;
   last_seen_at: string;
@@ -28,6 +37,7 @@ function mapRow(row: JobRow): JobRecord {
   return {
     id: row.id,
     company: row.company,
+    sourceUrl: row.source_url,
     title: row.title,
     url: row.url,
     urlNormalized: row.url_normalized,
@@ -36,6 +46,9 @@ function mapRow(row: JobRow): JobRecord {
     location: row.location,
     modality: row.modality,
     contractType: row.contract_type,
+    category: row.category,
+    classification: row.classification,
+    classificationReason: row.classification_reason,
     publishedAt: row.published_at,
     firstSeenAt: row.first_seen_at,
     lastSeenAt: row.last_seen_at,
@@ -51,6 +64,7 @@ function mapRow(row: JobRow): JobRecord {
 
 export interface InsertJobInput {
   company: string;
+  sourceUrl: string | null;
   title: string;
   url: string;
   urlNormalized: string;
@@ -59,6 +73,9 @@ export interface InsertJobInput {
   location: string | null;
   modality: string | null;
   contractType: string | null;
+  category: string | null;
+  classification: JobClassification;
+  classificationReason: string | null;
   publishedAt: string | null;
   firstSeenAt: string;
   lastSeenAt: string;
@@ -73,6 +90,7 @@ export interface InsertJobInput {
 
 export interface UpdateSeenJobInput {
   id: number;
+  sourceUrl: string | null;
   title: string;
   url: string;
   urlNormalized: string;
@@ -81,93 +99,97 @@ export interface UpdateSeenJobInput {
   location: string | null;
   modality: string | null;
   contractType: string | null;
+  category: string | null;
+  classification: JobClassification;
+  classificationReason: string | null;
   publishedAt: string | null;
   lastSeenAt: string;
   updatedAt: string;
 }
 
 export class JobRepository {
-  constructor(private readonly db: DbConnection) {}
+  constructor(private readonly db: Queryable) {}
 
-  findByCompany(company: string): JobRecord[] {
-    const rows = this.db
-      .prepare('SELECT * FROM jobs WHERE company = ? ORDER BY id ASC')
-      .all(company) as JobRow[];
+  /** Mesmo repositório ligado a outra conexão (usado dentro de transações). */
+  withConnection(db: Queryable): JobRepository {
+    return new JobRepository(db);
+  }
+
+  async findByCompany(company: string): Promise<JobRecord[]> {
+    const { rows } = await this.db.query<JobRow>(
+      'SELECT * FROM jobs WHERE company = $1 ORDER BY id ASC',
+      [company],
+    );
     return rows.map(mapRow);
   }
 
-  findById(id: number): JobRecord | null {
-    const row = this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as
-      | JobRow
-      | undefined;
-    return row ? mapRow(row) : null;
+  async findById(id: number): Promise<JobRecord | null> {
+    const { rows } = await this.db.query<JobRow>('SELECT * FROM jobs WHERE id = $1', [id]);
+    return rows[0] ? mapRow(rows[0]) : null;
   }
 
-  insert(input: InsertJobInput): JobRecord {
-    const info = this.db
-      .prepare(
-        `INSERT INTO jobs (
-          company, title, url, url_normalized, external_id, description, location,
-          modality, contract_type, published_at,
-          first_seen_at, last_seen_at, status, closed_at, notified_at,
-          notification_status, notification_attempts, last_notification_error, updated_at
-        ) VALUES (
-          @company, @title, @url, @urlNormalized, @externalId, @description, @location,
-          @modality, @contractType, @publishedAt,
-          @firstSeenAt, @lastSeenAt, @status, @closedAt, @notifiedAt,
-          @notificationStatus, @notificationAttempts, @lastNotificationError, @updatedAt
-        )`,
-      )
-      .run(input);
-
-    const created = this.findById(Number(info.lastInsertRowid));
-    if (!created) {
+  async insert(input: InsertJobInput): Promise<JobRecord> {
+    const { rows } = await this.db.query<JobRow>(
+      `INSERT INTO jobs (
+        company, source_url, title, url, url_normalized, external_id, description, location,
+        modality, contract_type, category, classification, classification_reason, published_at,
+        first_seen_at, last_seen_at, status, closed_at, notified_at,
+        notification_status, notification_attempts, last_notification_error, updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+        $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
+      ) RETURNING *`,
+      [
+        input.company, input.sourceUrl, input.title, input.url, input.urlNormalized,
+        input.externalId, input.description, input.location, input.modality,
+        input.contractType, input.category, input.classification,
+        input.classificationReason, input.publishedAt, input.firstSeenAt,
+        input.lastSeenAt, input.status, input.closedAt, input.notifiedAt,
+        input.notificationStatus, input.notificationAttempts,
+        input.lastNotificationError, input.updatedAt,
+      ],
+    );
+    if (!rows[0]) {
       throw new Error('Falha ao recarregar a vaga recém-inserida.');
     }
-    return created;
+    return mapRow(rows[0]);
   }
 
-  updateSeen(input: UpdateSeenJobInput): void {
-    this.db
-      .prepare(
-        `UPDATE jobs SET
-          title = @title,
-          url = @url,
-          url_normalized = @urlNormalized,
-          external_id = @externalId,
-          description = @description,
-          location = @location,
-          modality = @modality,
-          contract_type = @contractType,
-          published_at = @publishedAt,
-          last_seen_at = @lastSeenAt,
-          updated_at = @updatedAt,
-          status = 'active',
-          closed_at = NULL
-        WHERE id = @id`,
-      )
-      .run(input);
+  async updateSeen(input: UpdateSeenJobInput): Promise<void> {
+    await this.db.query(
+      `UPDATE jobs SET
+        source_url = $2, title = $3, url = $4, url_normalized = $5, external_id = $6,
+        description = $7, location = $8, modality = $9, contract_type = $10,
+        category = $11, classification = $12, classification_reason = $13,
+        published_at = $14, last_seen_at = $15, updated_at = $16,
+        status = 'active', closed_at = NULL
+      WHERE id = $1`,
+      [
+        input.id, input.sourceUrl, input.title, input.url, input.urlNormalized,
+        input.externalId, input.description, input.location, input.modality,
+        input.contractType, input.category, input.classification,
+        input.classificationReason, input.publishedAt, input.lastSeenAt, input.updatedAt,
+      ],
+    );
   }
 
-  markUnavailable(id: number, at: string): void {
-    this.db
-      .prepare(
-        `UPDATE jobs
-         SET status = 'unavailable', closed_at = @at, updated_at = @at
-         WHERE id = @id AND status = 'active'`,
-      )
-      .run({ id, at });
+  async markUnavailable(id: number, at: string): Promise<void> {
+    await this.db.query(
+      `UPDATE jobs SET status = 'unavailable', closed_at = $2, updated_at = $2
+       WHERE id = $1 AND status = 'active'`,
+      [id, at],
+    );
   }
 
-  getPendingNotifications(company: string): JobRecord[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM jobs
-         WHERE company = ? AND status = 'active'
-           AND notification_status IN ('pending', 'failed')
-         ORDER BY id ASC`,
-      )
-      .all(company) as JobRow[];
+  async getPendingNotifications(company: string): Promise<JobRecord[]> {
+    const { rows } = await this.db.query<JobRow>(
+      `SELECT * FROM jobs
+       WHERE company = $1 AND status = 'active'
+         AND classification = 'IT'
+         AND notification_status IN ('pending', 'failed')
+       ORDER BY id ASC`,
+      [company],
+    );
     return rows.map(mapRow);
   }
 
@@ -175,45 +197,37 @@ export class JobRepository {
    * Uma vaga que ficou indisponível antes de a notificação ser entregue não
    * deve ser anunciada depois. Ela é marcada como resolvida sem envio.
    */
-  resolvePendingForUnavailable(company: string, at: string, reason: string): number {
-    const info = this.db
-      .prepare(
-        `UPDATE jobs
-         SET notified_at = @at,
-             notification_status = 'not_required',
-             last_notification_error = @reason,
-             updated_at = @at
-         WHERE company = @company AND status = 'unavailable'
-           AND notification_status IN ('pending', 'failed')`,
-      )
-      .run({ company, at, reason });
-    return info.changes;
+  async resolvePendingForUnavailable(company: string, at: string, reason: string): Promise<number> {
+    const result = await this.db.query(
+      `UPDATE jobs
+       SET notified_at = $2, notification_status = 'not_required',
+           last_notification_error = $3, updated_at = $2
+       WHERE company = $1 AND status = 'unavailable'
+         AND notification_status IN ('pending', 'failed')`,
+      [company, at, reason],
+    );
+    return result.rowCount;
   }
 
-  markNotified(id: number, at: string): void {
-    this.db
-      .prepare(
-        `UPDATE jobs
-         SET notified_at = @at,
-             notification_status = 'sent',
-             notification_attempts = notification_attempts + 1,
-             last_notification_error = NULL,
-             updated_at = @at
-         WHERE id = @id`,
-      )
-      .run({ id, at });
+  async markNotified(id: number, at: string): Promise<void> {
+    await this.db.query(
+      `UPDATE jobs
+       SET notified_at = $2, notification_status = 'sent',
+           notification_attempts = notification_attempts + 1,
+           last_notification_error = NULL, updated_at = $2
+       WHERE id = $1`,
+      [id, at],
+    );
   }
 
-  markNotificationFailed(id: number, at: string, errorMessage: string): void {
-    this.db
-      .prepare(
-        `UPDATE jobs
-         SET notification_status = 'failed',
-             notification_attempts = notification_attempts + 1,
-             last_notification_error = @errorMessage,
-             updated_at = @at
-         WHERE id = @id`,
-      )
-      .run({ id, at, errorMessage: errorMessage.slice(0, 1000) });
+  async markNotificationFailed(id: number, at: string, errorMessage: string): Promise<void> {
+    await this.db.query(
+      `UPDATE jobs
+       SET notification_status = 'failed',
+           notification_attempts = notification_attempts + 1,
+           last_notification_error = $3, updated_at = $2
+       WHERE id = $1`,
+      [id, at, errorMessage.slice(0, 1000)],
+    );
   }
 }

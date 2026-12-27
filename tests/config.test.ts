@@ -4,10 +4,17 @@ import {
   DEFAULT_COMPANY,
   DEFAULT_DIAGNOSTICS_DIR,
   DEFAULT_TARGET_URL,
-  loadConfig,
+  loadConfig as loadRawConfig,
 } from '../src/config/env.js';
 
+const DB_URL = 'postgres://u:p@localhost/db';
+const loadConfig = (env: NodeJS.ProcessEnv) => loadRawConfig({ DATABASE_URL: DB_URL, ...env });
+
 describe('loadConfig', () => {
+  it('exige DATABASE_URL do Postgres', () => {
+    expect(() => loadRawConfig({})).toThrowError(/DATABASE_URL/);
+  });
+
   it('aplica os valores padrão quando o ambiente está vazio', () => {
     const config = loadConfig({});
 
@@ -21,7 +28,7 @@ describe('loadConfig', () => {
       telegram: null,
       requestTimeoutMs: 20_000,
       logLevel: 'info',
-      databasePath: './data/jobwatcher.sqlite',
+      databaseUrl: 'postgres://u:p@localhost/db',
       timezone: 'America/Sao_Paulo',
       runOnStart: true,
       diagnosticsDir: DEFAULT_DIAGNOSTICS_DIR,
@@ -195,13 +202,13 @@ describe('loadConfig', () => {
   it('remove espaços e aplica padrões para campos de texto vazios', () => {
     const config = loadConfig({
       TARGET_COMPANY: '  Inside Systems  ',
-      DATABASE_PATH: '  ',
+
       TARGET_URL: '  https://exemplo.com/vagas  ',
       DIAGNOSTICS_DIR: '   ',
       BROWSER_CDP_URL: '  http://127.0.0.1:9222  ',
     });
     expect(config.targetCompany).toBe('Inside Systems');
-    expect(config.databasePath).toBe('./data/jobwatcher.sqlite');
+    expect(config.databaseUrl).toBe('postgres://u:p@localhost/db');
     expect(config.targetUrl).toBe('https://exemplo.com/vagas');
     expect(config.diagnosticsDir).toBe(DEFAULT_DIAGNOSTICS_DIR);
     expect(config.browserCdpUrl).toBe('http://127.0.0.1:9222');

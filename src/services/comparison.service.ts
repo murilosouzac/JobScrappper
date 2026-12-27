@@ -54,6 +54,14 @@ export class ComparisonService {
       urlNormalized,
     };
 
+    const sourceUrl = cleanInline(job.sourceUrl);
+    if (sourceUrl) normalized.sourceUrl = sourceUrl;
+    const category = cleanInline(job.category);
+    if (category) normalized.category = category;
+    if (job.classification) normalized.classification = job.classification;
+    const classificationReason = cleanInline(job.classificationReason);
+    if (classificationReason) normalized.classificationReason = classificationReason;
+
     const externalId = cleanInline(job.externalId);
     if (externalId) {
       normalized.externalId = externalId;
@@ -127,6 +135,21 @@ export class ComparisonService {
         }
         if (existing.publishedAt === undefined && job.publishedAt !== undefined) {
           existing.publishedAt = job.publishedAt;
+        }
+        if (existing.sourceUrl === undefined && job.sourceUrl !== undefined) {
+          existing.sourceUrl = job.sourceUrl;
+        }
+        if (existing.category === undefined && job.category !== undefined) {
+          existing.category = job.category;
+        }
+        if (existing.classification === undefined && job.classification !== undefined) {
+          existing.classification = job.classification;
+        }
+        if (
+          existing.classificationReason === undefined &&
+          job.classificationReason !== undefined
+        ) {
+          existing.classificationReason = job.classificationReason;
         }
         if (existing.externalId) {
           byExternalId.set(existing.externalId, existing);
@@ -202,6 +225,18 @@ export class ComparisonService {
       candidate.publishedAt !== existing.publishedAt
     ) {
       changes.push('publishedAt');
+    }
+    if (candidate.sourceUrl !== undefined && candidate.sourceUrl !== existing.sourceUrl) {
+      changes.push('sourceUrl');
+    }
+    if (candidate.category !== undefined && candidate.category !== existing.category) {
+      changes.push('category');
+    }
+    if (
+      candidate.classification !== undefined &&
+      candidate.classification !== existing.classification
+    ) {
+      changes.push('classification');
     }
     if (
       candidate.externalId !== undefined &&

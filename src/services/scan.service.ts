@@ -2,6 +2,7 @@ import type { ScanStatus } from '../domain/job.js';
 import { ScrapeError } from '../scrapers/errors.js';
 import type { JobScraper, ScrapeResult } from '../scrapers/scraper.interface.js';
 import type { Logger } from '../utils/logger.js';
+import { classifyJobOpportunity } from './it-classifier.service.js';
 import {
   NoValidJobsError,
   type JobService,
@@ -134,8 +135,8 @@ export class ScanService {
 
   private async executeScan(trigger: string): Promise<ScanSummary> {
     const company = this.scraper.company;
-    const isBaseline = !this.jobs.hasCompletedScan(company);
-    const scanId = this.jobs.startScan({
+    const isBaseline = !await this.jobs.hasCompletedScan(company);
+    const scanId = await this.jobs.startScan({
       company,
       startedAt: this.now().toISOString(),
     });
@@ -156,7 +157,7 @@ export class ScanService {
     } catch (error) {
       const { scrapeError, status, logMessage } = classifyScrapeFailure(error);
 
-      this.finishFailedScan(scanId, isBaseline, status, scrapeError.message);
+      await this.finishFailedScan(scanId, isBaseline, status, scrapeError.message);
 
       this.logger.error(logMessage, {
         company,
@@ -183,6 +184,20 @@ export class ScanService {
       };
     }
 
+    const classifiedJobs = scrapeResult.jobs.map((job) => {
+      const result = classifyJobOpportunity(job);
+      return {
+        ...job,
+        classification: result.classification,
+        category:
+          result.classification === 'IT'
+            ? result.category
+            : (job.category ?? result.category),
+        classificationReason: result.reason,
+      };
+    });
+    const eligibleJobs = classifiedJobs.filter((job) => job.classification === 'IT').length;
+
     if (scrapeResult.jobs.length === 0) {
       this.logger.info('Página sem vagas: nenhuma vaga encontrada.', {
         company,
@@ -190,14 +205,13 @@ export class ScanService {
         source: scrapeResult.source,
         pageState: scrapeResult.pageState,
         cardsFound: scrapeResult.cardsFound,
+        eligibleITJobs: 0,
       });
     } else {
-      this.logger.info(`${scrapeResult.jobs.length} vaga(s) encontrada(s).`, {
-        company,
-        scanId,
-        source: scrapeResult.source,
-        cardsFound: scrapeResult.cardsFound,
-      });
+      this.logger.info(
+        `${scrapeResult.jobs.length} vaga(s) encontrada(s); ${eligibleJobs} elegível(is) para notificação de TI em Toledo/PR ou remoto.`,
+        { company, scanId, source: scrapeResult.source, cardsFound: scrapeResult.cardsFound, eligibleITJobs: eligibleJobs },
+      );
     }
 
     // ---------------------------------------------------------------------
@@ -206,9 +220,9 @@ export class ScanService {
     const scannedAt = this.now().toISOString();
     let reconciliation: ReconcileResult;
     try {
-      reconciliation = this.jobs.reconcileSuccessfulScan({
+      reconciliation = await this.jobs.reconcileSuccessfulScan({
         company,
-        jobs: scrapeResult.jobs,
+        jobs: classifiedJobs,
         scannedAt,
         isBaseline,
       });
@@ -217,7 +231,7 @@ export class ScanService {
       const status: ScanResultStatus =
         error instanceof NoValidJobsError ? 'extraction_error' : 'error';
 
-      this.finishFailedScan(scanId, isBaseline, status, message);
+      await this.finishFailedScan(scanId, isBaseline, status, message);
       const prefix =
         status === 'extraction_error'
           ? 'Erro de extração'
@@ -323,13 +337,13 @@ export class ScanService {
     let notificationsPending = 0;
 
     if (!isBaseline) {
-      const pending = this.jobs.getPendingNotifications(company);
+      const pending = await this.jobs.getPendingNotifications(company);
       for (const job of pending) {
         try {
           const result = await this.notifications.notifyNewJob(job, job.firstSeenAt);
           if (result.channel === 'telegram') {
             // Só marca como enviada após confirmação da Bot API do Telegram.
-            this.jobs.markNotified(job.id, this.now().toISOString());
+            await this.jobs.markNotified(job.id, this.now().toISOString());
             notificationsSent += 1;
           } else {
             // Sem Telegram configurado a notificação continua pendente para
@@ -339,7 +353,7 @@ export class ScanService {
         } catch (error) {
           notificationErrors += 1;
           const reason = describeError(error);
-          this.jobs.markNotificationFailed(job.id, this.now().toISOString(), reason);
+          await this.jobs.markNotificationFailed(job.id, this.now().toISOString(), reason);
           this.logger.warn(
             'Notificação permanece pendente e será tentada novamente na próxima verificação.',
             { company, scanId, jobId: job.id, reason },
@@ -361,7 +375,7 @@ export class ScanService {
       reconciliation.uniqueJobs > 0 ? 'success' : 'empty';
     const jobsFound = reconciliation.uniqueJobs;
 
-    this.jobs.finishScan({
+    await this.jobs.finishScan({
       id: scanId,
       finishedAt: this.now().toISOString(),
       status,
@@ -408,13 +422,13 @@ export class ScanService {
    * Falhas nunca viram baseline: `is_baseline` fica falso e o status é `error`
    * ou `extraction_error`. Nenhuma vaga é alterada.
    */
-  private finishFailedScan(
+  private async finishFailedScan(
     scanId: number,
     _isBaseline: boolean,
     status: 'error' | 'extraction_error',
     errorMessage: string,
-  ): void {
-    this.jobs.finishScan({
+  ): Promise<void> {
+    await this.jobs.finishScan({
       id: scanId,
       finishedAt: this.now().toISOString(),
       status,

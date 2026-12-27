@@ -54,14 +54,9 @@ export interface ReconcileResult {
 }
 
 /**
- * Caso de uso central de persistência: aplica uma leitura bem-sucedida sobre o
- * estado do banco em uma única transação.
- *
- * Garantias:
- *  - falha de consulta/extração nunca chega aqui, logo não altera vagas;
- *  - vagas ausentes viram `unavailable`, nunca são apagadas;
- *  - apenas vagas inéditas nascem com notificação pendente;
- *  - na baseline, todas as vagas nascem com notificação `not_required` (sem envio).
+ * Aplica uma leitura bem-sucedida sobre o banco em transação. Todas as vagas
+ * permanecem disponíveis para auditoria; somente registros classificados como
+ * TI e elegíveis por localidade podem entrar na fila de notificações.
  */
 export class JobService {
   constructor(
@@ -71,7 +66,7 @@ export class JobService {
     private readonly comparison: ComparisonService = new ComparisonService(),
   ) {}
 
-  reconcileSuccessfulScan(input: ReconcileInput): ReconcileResult {
+  async reconcileSuccessfulScan(input: ReconcileInput): Promise<ReconcileResult> {
     const { company, scannedAt, isBaseline } = input;
     const normalized = this.comparison.deduplicateJobs(input.jobs);
 
@@ -81,20 +76,25 @@ export class JobService {
       );
     }
 
-    const run = this.db.transaction((): ReconcileResult => {
-      // Cópia de trabalho: reflete inserções e atualizações desta leitura, para
-      // que os próximos candidatos sejam comparados com o estado mais recente.
-      const working: JobRecord[] = this.jobs.findByCompany(company);
+    return this.db.transaction(async (tx): Promise<ReconcileResult> => {
+      const jobs = this.jobs.withConnection(tx);
+      const working: JobRecord[] = await jobs.findByCompany(company);
       const seenIds = new Set<number>();
       const inserted: JobRecord[] = [];
       const updated: JobUpdate[] = [];
 
       for (const candidate of normalized) {
         const match = this.comparison.findMatch(working, candidate);
+        const classification = candidate.classification ?? 'non_IT';
+        const category = candidate.category ?? 'Não TI';
+        const classificationReason = candidate.classificationReason ?? 'Classificação ausente.';
+        const sourceUrl = candidate.sourceUrl ?? null;
 
         if (!match) {
-          const created = this.jobs.insert({
+          const shouldNotify = !isBaseline && classification === 'IT';
+          const created = await jobs.insert({
             company,
+            sourceUrl,
             title: candidate.title,
             url: candidate.url,
             urlNormalized: candidate.urlNormalized,
@@ -103,15 +103,16 @@ export class JobService {
             location: candidate.location ?? null,
             modality: candidate.modality ?? null,
             contractType: candidate.contractType ?? null,
+            category,
+            classification,
+            classificationReason,
             publishedAt: candidate.publishedAt ?? null,
             firstSeenAt: scannedAt,
             lastSeenAt: scannedAt,
             status: 'active',
             closedAt: null,
-            // Baseline não gera notificação; leituras seguintes deixam a vaga
-            // pendente para envio (e retry em caso de falha).
-            notifiedAt: isBaseline ? scannedAt : null,
-            notificationStatus: isBaseline ? 'not_required' : 'pending',
+            notifiedAt: shouldNotify ? null : scannedAt,
+            notificationStatus: shouldNotify ? 'pending' : 'not_required',
             notificationAttempts: 0,
             lastNotificationError: null,
             updatedAt: scannedAt,
@@ -123,9 +124,6 @@ export class JobService {
         }
 
         seenIds.add(match.id);
-
-        // Se a URL ou o ID do candidato já pertence a outra vaga, não
-        // sobrescrevemos o índice único: mantemos o valor atual da vaga casada.
         const effective: NormalizedJobOpportunity = { ...candidate };
 
         const urlOwner = working.find(
@@ -138,15 +136,12 @@ export class JobService {
           effective.urlNormalized === match.urlNormalized &&
           effective.url !== match.url
         ) {
-          // Mesma URL canônica (variação apenas de rastreamento, barra ou
-          // fragmento): preserva o link original já armazenado.
           effective.url = match.url;
         }
 
         if (candidate.externalId !== undefined) {
           const idOwner = working.find(
-            (job) =>
-              job.id !== match.id && job.externalId === candidate.externalId,
+            (job) => job.id !== match.id && job.externalId === candidate.externalId,
           );
           if (idOwner) {
             if (match.externalId !== null) {
@@ -164,9 +159,39 @@ export class JobService {
         const nextModality = effective.modality ?? match.modality;
         const nextContractType = effective.contractType ?? match.contractType;
         const nextPublishedAt = effective.publishedAt ?? match.publishedAt;
+        const nextSourceUrl = effective.sourceUrl ?? match.sourceUrl;
+        const nextCategory = effective.category ?? match.category;
+        const nextClassification = effective.classification ?? match.classification;
+        const nextClassificationReason =
+          effective.classificationReason ?? match.classificationReason;
 
-        this.jobs.updateSeen({
+        let notificationStatus = match.notificationStatus;
+        let notifiedAt = match.notifiedAt;
+        const hasLegacyUnclassifiedRow = match.classificationReason === null;
+        if (nextClassification !== 'IT') {
+          if (notificationStatus === 'pending' || notificationStatus === 'failed') {
+            notificationStatus = 'not_required';
+            notifiedAt ??= scannedAt;
+          }
+        } else if (hasLegacyUnclassifiedRow) {
+          // Não anunciar em lote os registros anteriores à implantação do filtro.
+          if (notificationStatus === 'pending' || notificationStatus === 'failed') {
+            notificationStatus = 'not_required';
+            notifiedAt ??= scannedAt;
+          }
+        } else if (
+          !isBaseline &&
+          match.classification !== 'IT' &&
+          match.notificationAttempts === 0 &&
+          notificationStatus !== 'sent'
+        ) {
+          notificationStatus = 'pending';
+          notifiedAt = null;
+        }
+
+        await jobs.updateSeen({
           id: match.id,
+          sourceUrl: nextSourceUrl,
           title: effective.title,
           url: effective.url,
           urlNormalized: effective.urlNormalized,
@@ -175,13 +200,31 @@ export class JobService {
           location: nextLocation,
           modality: nextModality,
           contractType: nextContractType,
+          category: nextCategory,
+          classification: nextClassification,
+          classificationReason: nextClassificationReason,
           publishedAt: nextPublishedAt,
           lastSeenAt: scannedAt,
           updatedAt: scannedAt,
         });
 
+        // Persistência do estado de notificação fica separada para preservar
+        // contagem de tentativas e o histórico já enviado.
+        if (
+          notificationStatus !== match.notificationStatus ||
+          notifiedAt !== match.notifiedAt
+        ) {
+          await tx.query(
+            `UPDATE jobs SET notification_status = $2, notified_at = $3,
+               last_notification_error = CASE WHEN $2 = 'not_required' THEN NULL ELSE last_notification_error END
+             WHERE id = $1`,
+            [match.id, notificationStatus, notifiedAt],
+          );
+        }
+
         const refreshed: JobRecord = {
           ...match,
+          sourceUrl: nextSourceUrl,
           title: effective.title,
           url: effective.url,
           urlNormalized: effective.urlNormalized,
@@ -190,29 +233,27 @@ export class JobService {
           location: nextLocation,
           modality: nextModality,
           contractType: nextContractType,
+          category: nextCategory,
+          classification: nextClassification,
+          classificationReason: nextClassificationReason,
           publishedAt: nextPublishedAt,
           lastSeenAt: scannedAt,
           updatedAt: scannedAt,
           status: 'active',
           closedAt: null,
+          notificationStatus,
+          notifiedAt,
         };
 
         const index = working.findIndex((job) => job.id === match.id);
-        if (index >= 0) {
-          working[index] = refreshed;
-        }
-
-        if (changes.length > 0) {
-          updated.push({ job: refreshed, changes });
-        }
+        if (index >= 0) working[index] = refreshed;
+        if (changes.length > 0) updated.push({ job: refreshed, changes });
       }
 
-      // Somente após uma leitura bem-sucedida: vagas ativas não vistas nesta
-      // consulta passam a indisponíveis, sem exclusão.
       const unavailable: JobRecord[] = [];
       for (const job of working) {
         if (job.status === 'active' && !seenIds.has(job.id)) {
-          this.jobs.markUnavailable(job.id, scannedAt);
+          await jobs.markUnavailable(job.id, scannedAt);
           unavailable.push({
             ...job,
             status: 'unavailable',
@@ -222,7 +263,7 @@ export class JobService {
         }
       }
 
-      const pendingResolved = this.jobs.resolvePendingForUnavailable(
+      const pendingResolved = await jobs.resolvePendingForUnavailable(
         company,
         scannedAt,
         PENDING_UNAVAILABLE_REASON,
@@ -236,35 +277,33 @@ export class JobService {
         pendingResolved,
       };
     });
-
-    return run();
   }
 
-  hasCompletedScan(company: string): boolean {
+  hasCompletedScan(company: string): Promise<boolean> {
     return this.scans.hasCompletedScan(company);
   }
 
-  startScan(input: StartScanInput): number {
+  startScan(input: StartScanInput): Promise<number> {
     return this.scans.start(input);
   }
 
-  finishScan(input: FinishScanInput): void {
-    this.scans.finish(input);
+  finishScan(input: FinishScanInput): Promise<void> {
+    return this.scans.finish(input);
   }
 
-  failStaleRunningScans(now: string): number {
+  failStaleRunningScans(now: string): Promise<number> {
     return this.scans.failStaleRunning(now);
   }
 
-  getPendingNotifications(company: string): JobRecord[] {
+  getPendingNotifications(company: string): Promise<JobRecord[]> {
     return this.jobs.getPendingNotifications(company);
   }
 
-  markNotified(id: number, at: string): void {
-    this.jobs.markNotified(id, at);
+  markNotified(id: number, at: string): Promise<void> {
+    return this.jobs.markNotified(id, at);
   }
 
-  markNotificationFailed(id: number, at: string, errorMessage: string): void {
-    this.jobs.markNotificationFailed(id, at, errorMessage);
+  markNotificationFailed(id: number, at: string, errorMessage: string): Promise<void> {
+    return this.jobs.markNotificationFailed(id, at, errorMessage);
   }
 }

@@ -222,6 +222,7 @@ describe('InsideScraper', () => {
           title: 'Pessoa Desenvolvedora Backend Júnior',
           url: DETAIL_URLS[0],
           company: COMPANY,
+          sourceUrl: TARGET_URL,
           externalId: 'vaga-001',
           description: FULL_DESCRIPTION,
           location: 'Chapecó - SC',
@@ -233,6 +234,7 @@ describe('InsideScraper', () => {
           title: 'Analista de Suporte N1',
           url: DETAIL_URLS[1],
           company: COMPANY,
+          sourceUrl: TARGET_URL,
           externalId: 'vaga-002',
           description:
             'Atendimento a clientes e registro de chamados.\nDiferencial: experiência com redes.\nModalidade de trabalho: Remoto.\nModalidade de Contratação: CLT.',
@@ -244,6 +246,7 @@ describe('InsideScraper', () => {
           title: 'Pessoa Desenvolvedora Front-end',
           url: DETAIL_URLS[2],
           company: COMPANY,
+          sourceUrl: TARGET_URL,
           externalId: 'vaga-003',
           description:
             'Desenvolvimento de interfaces web.\nModalidade de trabalho: A combinar.\nModalidade de Contratação: CLT.',
@@ -254,6 +257,7 @@ describe('InsideScraper', () => {
           title: 'Banco de Talentos',
           url: DETAIL_URLS[3],
           company: COMPANY,
+          sourceUrl: TARGET_URL,
           externalId: 'vaga-004',
           description: 'Cadastre seu currículo para oportunidades futuras.',
           location: 'Toledo PR',

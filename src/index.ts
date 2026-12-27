@@ -1,6 +1,6 @@
 import { config as loadDotenv } from 'dotenv';
 import { loadConfig, type AppConfig } from './config/env.js';
-import { openDatabase } from './database/client.js';
+import { openDatabase, type DbConnection } from './database/client.js';
 import { JobRepository } from './database/job.repository.js';
 import { ScanRepository } from './database/scan.repository.js';
 import { TelegramClient, type TelegramSender } from './notifications/telegram.js';
@@ -64,7 +64,20 @@ async function run(): Promise<number> {
     logger.warn(warning);
   }
 
-  const db = openDatabase(config.databasePath);
+  let db: DbConnection;
+  try {
+    db = await openDatabase(config.databaseUrl);
+  } catch (error) {
+    logger.error(`Falha ao conectar ao banco: ${describeError(error)}`);
+    return 1;
+  }
+  let closed = false;
+  const closeDb = async (): Promise<void> => {
+    if (!closed) {
+      closed = true;
+      await db.close();
+    }
+  };
 
   try {
     const jobRepository = new JobRepository(db);
@@ -76,7 +89,7 @@ async function run(): Promise<number> {
       new ComparisonService(),
     );
 
-    const staleScans = jobs.failStaleRunningScans(new Date().toISOString());
+    const staleScans = await jobs.failStaleRunningScans(new Date().toISOString());
     if (staleScans > 0) {
       logger.warn(
         'Execuções que haviam ficado em andamento após uma interrupção foram marcadas como erro.',
@@ -134,7 +147,6 @@ async function run(): Promise<number> {
       companies: scrapers.map((scraper) => scraper.company),
       scanIntervalHours: config.scanIntervalHours,
       timezone: config.timezone,
-      databasePath: config.databasePath,
       diagnosticsDir: config.diagnosticsDir,
       requestTimeoutMs: config.requestTimeoutMs,
       telegram: telegramSender ? 'configurado' : 'desconfigurado',
@@ -170,7 +182,7 @@ async function run(): Promise<number> {
       }
 
       try {
-        db.close();
+        await closeDb();
       } catch {
         // Banco já fechado: nada a fazer no encerramento.
       }
@@ -190,9 +202,7 @@ async function run(): Promise<number> {
     logger.error(`Falha fatal: ${describeError(error)}`);
     return 1;
   } finally {
-    if (db.open) {
-      db.close();
-    }
+    await closeDb();
   }
 }
 

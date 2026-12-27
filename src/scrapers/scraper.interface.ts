@@ -1,6 +1,6 @@
 import type { JobOpportunity } from '../domain/job.js';
 
-export type ScrapeSource = 'inside-page' | 'fiasul-page';
+export type ScrapeSource = 'inside-page' | 'fiasul-page' | 'toledo-agency-page';
 export type ScrapePageState = 'jobs' | 'empty';
 
 export interface ScrapeResult {

@@ -1,6 +1,7 @@
 import type { Logger } from '../utils/logger.js';
 import { FiasulScraper } from './fiasul/scraper.js';
 import { InsideScraper } from './inside/scraper.js';
+import { ToledoAgencyScraper } from './toledo-agency/scraper.js';
 import type { JobScraper } from './scraper.interface.js';
 
 export interface ScraperFactoryContext {
@@ -64,6 +65,20 @@ export const COMPANY_SCRAPER_REGISTRY: readonly CompanyScraperDefinition[] = [
         diagnosticsDir: context.diagnosticsDir,
         browserHeadless: context.browserHeadless,
         browserCdpUrl: context.browserCdpUrl,
+      }),
+  },
+  {
+    id: 'toledo-agency',
+    company: 'Agência do Trabalhador de Toledo',
+    defaultUrl:
+      'https://www.toledo.pr.gov.br/servicos/cidadao/agencia_do_trabalhador/vagas-de-emprego-disponiveis',
+    enabledByDefault: true,
+    createScraper: (context, targetUrl) =>
+      new ToledoAgencyScraper({
+        targetUrl:
+          targetUrl ??
+          'https://www.toledo.pr.gov.br/servicos/cidadao/agencia_do_trabalhador/vagas-de-emprego-disponiveis',
+        timeoutMs: context.timeoutMs,
       }),
   },
 ];

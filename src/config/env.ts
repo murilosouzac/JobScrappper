@@ -29,7 +29,7 @@ export interface AppConfig {
   telegram: TelegramConfig | null;
   requestTimeoutMs: number;
   logLevel: Exclude<LogLevel, 'silent'>;
-  databasePath: string;
+  databaseUrl: string;
   timezone: string;
   runOnStart: boolean;
   /** Diretório onde HTML, screenshot e metadados de falhas são salvos. */
@@ -146,7 +146,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const rawTargetUrl = (env.TARGET_URL ?? '').trim();
   const hasExplicitTargetUrl = rawTargetUrl !== '';
   const targetUrl = hasExplicitTargetUrl ? rawTargetUrl : DEFAULT_TARGET_URL;
-  const databasePath = readString(env, 'DATABASE_PATH', './data/jobwatcher.sqlite');
+  const databaseUrl = (env.DATABASE_URL ?? '').trim();
+  if (!/^postgres(ql)?:\/\//.test(databaseUrl)) {
+    errors.push('DATABASE_URL é obrigatória e deve ser uma connection string do Postgres.');
+  }
   const timezone = readString(env, 'TIMEZONE', 'America/Sao_Paulo');
   const diagnosticsDir = readString(env, 'DIAGNOSTICS_DIR', DEFAULT_DIAGNOSTICS_DIR);
   const rawCdpUrl = (env.BROWSER_CDP_URL ?? '').trim();
@@ -243,7 +246,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     telegram,
     requestTimeoutMs,
     logLevel: rawLogLevel as Exclude<LogLevel, 'silent'>,
-    databasePath,
+    databaseUrl,
     timezone,
     runOnStart,
     diagnosticsDir,

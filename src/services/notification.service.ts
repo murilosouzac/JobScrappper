@@ -38,7 +38,7 @@ export function formatDiscoveryDate(discoveredAt: string, timezone: string): str
  *   Cargo: <título>
  *   Empresa: <empresa>
  *   Localização: <localização ou "Não informada">
- *   Link: <url original da vaga>
+ *   Link: <URL pública da vaga ou, para Toledo, a listagem geral identificada>
  *   Data: <dd/MM/yyyy no fuso configurado>
  */
 export function formatNewJobMessage(
@@ -47,13 +47,20 @@ export function formatNewJobMessage(
   timezone = 'America/Sao_Paulo',
 ): string {
   const location = job.location?.trim() || 'Não informada';
+  const isToledoListing = (() => {
+    try {
+      return new URL(job.url).searchParams.has('jobwatcher_position');
+    } catch {
+      return false;
+    }
+  })();
   return [
     'Nova vaga encontrada!',
     '',
     `Cargo: ${job.title}`,
     `Empresa: ${job.company}`,
     `Localização: ${location}`,
-    `Link: ${job.url}`,
+    `${isToledoListing ? 'Listagem oficial (não é link individual de candidatura)' : 'Link'}: ${job.url}`,
     `Data: ${formatDiscoveryDate(discoveredAt, timezone)}`,
   ].join('\n');
 }

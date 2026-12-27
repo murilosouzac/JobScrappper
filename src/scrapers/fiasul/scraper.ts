@@ -123,7 +123,11 @@ export class FiasulScraper implements JobScraper {
           continue;
         }
         const detail = await this.fetchDetailSafely(card);
-        results[currentIndex] = cardToJob(card, this.company, detail);
+        results[currentIndex] = {
+          ...cardToJob(card, this.company, detail),
+          sourceUrl: this.targetUrl,
+          category: detail.area ?? card.area,
+        };
       }
     };
 

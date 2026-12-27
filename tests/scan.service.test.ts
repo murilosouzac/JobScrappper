@@ -1,8 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { openDatabase, type DbConnection } from '../src/database/client.js';
+import type { DbConnection } from '../src/database/client.js';
+import { createTestDatabase } from './db.js';
 import { JobRepository } from '../src/database/job.repository.js';
 import { ScanRepository } from '../src/database/scan.repository.js';
 import type { JobOpportunity } from '../src/domain/job.js';
@@ -34,7 +32,7 @@ const JOB_A: JobOpportunity = {
   title: 'Desenvolvedor(a) Backend Júnior',
   url: `${BASE}/vaga/900001?utm_source=alertas`,
   description: 'Descrição da vaga A.',
-  location: 'Chapecó - SC',
+  location: 'Toledo - PR',
   modality: 'Híbrido',
   contractType: 'CLT',
   publishedAt: '2026-12-20',
@@ -56,6 +54,7 @@ const JOB_B: JobOpportunity = {
 const JOB_C: JobOpportunity = {
   title: 'Pessoa Desenvolvedora Front-end',
   url: `${BASE}/vaga/900003`,
+  location: 'Toledo/PR',
   company: COMPANY,
   externalId: '900003',
 };
@@ -81,26 +80,20 @@ interface Harness {
   telegram: FakeTelegram | null;
 }
 
-const openDbs: DbConnection[] = [];
-const tempDirs: string[] = [];
+const openDbs: Array<DbConnection & { open?: boolean }> = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const db of openDbs) {
-    if (db.open) {
-      db.close();
+    if (db.open !== false) {
+      await db.close();
     }
   }
   openDbs.length = 0;
-
-  for (const dir of tempDirs) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-  tempDirs.length = 0;
 });
 
-function createHarness(options: HarnessOptions): Harness {
+async function createHarness(options: HarnessOptions): Promise<Harness> {
   const logger = options.logger ?? createTestLogger();
-  const db = options.db ?? openDatabase(':memory:');
+  const db = options.db ?? await createTestDatabase();
   openDbs.push(db);
 
   const jobRepository = new JobRepository(db);
@@ -143,9 +136,8 @@ function createHarness(options: HarnessOptions): Harness {
   };
 }
 
-function jobByExternalId(harness: Harness, externalId: string) {
-  const job = harness.jobRepository
-    .findByCompany(COMPANY)
+async function jobByExternalId(harness: Harness, externalId: string) {
+  const job = (await harness.jobRepository.findByCompany(COMPANY))
     .find((candidate) => candidate.externalId === externalId);
   if (!job) {
     throw new Error(`Vaga com externalId ${externalId} não encontrada no banco.`);
@@ -153,9 +145,9 @@ function jobByExternalId(harness: Harness, externalId: string) {
   return job;
 }
 
-describe('ScanService (fluxo completo com SQLite)', () => {
+describe('ScanService (fluxo completo com Postgres)', () => {
   it('primeira execução salva as vagas como baseline e não envia notificações', async () => {
-    const harness = createHarness({ steps: [scrapeResult([JOB_A, JOB_B])] });
+    const harness = await createHarness({ steps: [scrapeResult([JOB_A, JOB_B])] });
 
     const summary = await harness.scanService.runScan('manual');
 
@@ -172,7 +164,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
     expect(harness.telegram?.attempts).toEqual([]);
     expect(harness.telegram?.delivered).toEqual([]);
 
-    const jobs = harness.jobRepository.findByCompany(COMPANY);
+    const jobs = (await harness.jobRepository.findByCompany(COMPANY));
     expect(jobs).toHaveLength(2);
     for (const job of jobs) {
       expect(job.status).toBe('active');
@@ -184,13 +176,13 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       expect(job.lastNotificationError).toBeNull();
     }
 
-    const jobA = jobByExternalId(harness, '900001');
+    const jobA = (await jobByExternalId(harness, '900001'));
     expect(jobA).toMatchObject({
       title: JOB_A.title,
       url: JOB_A.url,
       urlNormalized: `${BASE}/vaga/900001`,
       description: 'Descrição da vaga A.',
-      location: 'Chapecó - SC',
+      location: 'Toledo - PR',
       modality: 'Híbrido',
       contractType: 'CLT',
       publishedAt: '2026-12-20',
@@ -198,9 +190,9 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       updatedAt: jobA.lastSeenAt,
     });
 
-    expect(harness.jobService.getPendingNotifications(COMPANY)).toEqual([]);
+    expect((await harness.jobService.getPendingNotifications(COMPANY))).toEqual([]);
 
-    const scans = harness.scanRepository.listByCompany(COMPANY);
+    const scans = (await harness.scanRepository.listByCompany(COMPANY));
     expect(scans).toHaveLength(1);
     expect(scans[0]).toMatchObject({
       id: summary.scanId,
@@ -217,7 +209,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
 
     const logs = harness.logger.text();
     expect(logs).toContain(`[INFO] Consultando ${COMPANY}.`);
-    expect(logs).toContain('[INFO] 2 vaga(s) encontrada(s).');
+    expect(logs).toContain('2 vaga(s) encontrada(s); 2 elegível(is) para notificação de TI');
     expect(logs).toContain(
       'Primeira leitura concluída: 2 vaga(s) registrada(s) como baseline; nenhuma notificação foi enviada.',
     );
@@ -227,7 +219,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
   });
 
   it('segunda consulta notifica apenas a vaga nova e a terceira não repete a notificação', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [
         scrapeResult([JOB_A, JOB_B]),
         scrapeResult([JOB_A, JOB_B, JOB_C]),
@@ -255,19 +247,19 @@ describe('ScanService (fluxo completo com SQLite)', () => {
     expect(message).toContain('Nova vaga encontrada!');
     expect(message).toContain('Cargo: Pessoa Desenvolvedora Front-end');
     expect(message).toContain(`Empresa: ${COMPANY}`);
-    expect(message).toContain('Localização: Não informada');
+    expect(message).toContain('Localização: Toledo/PR');
     expect(message).toContain(`Link: ${JOB_C.url}`);
     expect(message).toContain('Data: 27/12/2026');
     expect(message).not.toContain(JOB_A.title);
     expect(message).not.toContain(JOB_B.title);
 
-    const jobC = jobByExternalId(harness, '900003');
+    const jobC = (await jobByExternalId(harness, '900003'));
     expect(jobC.notifiedAt).not.toBeNull();
     expect(jobC.notificationStatus).toBe('sent');
     expect(jobC.notificationAttempts).toBe(1);
     expect(jobC.lastNotificationError).toBeNull();
 
-    expect(harness.scanRepository.findById(second.scanId ?? -1)).toMatchObject({
+    expect((await harness.scanRepository.findById(second.scanId ?? -1))).toMatchObject({
       status: 'success',
       isBaseline: false,
       jobsFound: 3,
@@ -302,8 +294,8 @@ describe('ScanService (fluxo completo com SQLite)', () => {
     expect(harness.logger.text()).toContain(
       '[INFO] 0 nova(s) oportunidade(s) identificada(s).',
     );
-    expect(harness.jobRepository.findByCompany(COMPANY)).toHaveLength(3);
-    expect(harness.scanRepository.findById(third.scanId ?? -1)).toMatchObject({
+    expect((await harness.jobRepository.findByCompany(COMPANY))).toHaveLength(3);
+    expect((await harness.scanRepository.findById(third.scanId ?? -1))).toMatchObject({
       newJobs: 0,
       jobsInserted: 0,
       isBaseline: false,
@@ -312,7 +304,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
   });
 
   it('primeira consulta vazia cria baseline e a vaga seguinte é notificada', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [scrapeResult([], { pageState: 'empty' }), scrapeResult([JOB_A])],
     });
 
@@ -327,8 +319,8 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       notificationErrors: 0,
     });
     expect(harness.telegram?.attempts).toEqual([]);
-    expect(harness.jobService.hasCompletedScan(COMPANY)).toBe(true);
-    expect(harness.scanRepository.findById(first.scanId ?? -1)).toMatchObject({
+    expect((await harness.jobService.hasCompletedScan(COMPANY))).toBe(true);
+    expect((await harness.scanRepository.findById(first.scanId ?? -1))).toMatchObject({
       status: 'empty',
       isBaseline: true,
       jobsFound: 0,
@@ -354,9 +346,9 @@ describe('ScanService (fluxo completo com SQLite)', () => {
     });
     expect(harness.telegram?.delivered).toHaveLength(1);
     expect(harness.telegram?.delivered[0]).toContain(`Link: ${JOB_A.url}`);
-    expect(jobByExternalId(harness, '900001').notifiedAt).not.toBeNull();
-    expect(jobByExternalId(harness, '900001').notificationAttempts).toBe(1);
-    expect(harness.scanRepository.findById(second.scanId ?? -1)).toMatchObject({
+    expect((await jobByExternalId(harness, '900001')).notifiedAt).not.toBeNull();
+    expect((await jobByExternalId(harness, '900001')).notificationAttempts).toBe(1);
+    expect((await harness.scanRepository.findById(second.scanId ?? -1))).toMatchObject({
       isBaseline: false,
       newJobs: 1,
       jobsFound: 1,
@@ -365,7 +357,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
   });
 
   it('vaga desaparecida vira unavailable sem exclusão e é reativada quando volta, sem nova notificação', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [
         scrapeResult([JOB_A, JOB_B]),
         scrapeResult([JOB_B]),
@@ -383,16 +375,16 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       newJobs: 0,
       notificationsSent: 0,
     });
-    expect(harness.jobRepository.findByCompany(COMPANY)).toHaveLength(2);
+    expect((await harness.jobRepository.findByCompany(COMPANY))).toHaveLength(2);
 
-    const jobAUnavailable = jobByExternalId(harness, '900001');
+    const jobAUnavailable = (await jobByExternalId(harness, '900001'));
     expect(jobAUnavailable.status).toBe('unavailable');
     expect(jobAUnavailable.closedAt).not.toBeNull();
     expect(second.reconciliation?.unavailable.map((job) => job.id)).toEqual([
       jobAUnavailable.id,
     ]);
 
-    const jobB = jobByExternalId(harness, '900002');
+    const jobB = (await jobByExternalId(harness, '900002'));
     expect(jobB.status).toBe('active');
     expect(jobB.closedAt).toBeNull();
 
@@ -412,7 +404,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       notificationErrors: 0,
     });
 
-    const jobAReactivated = jobByExternalId(harness, '900001');
+    const jobAReactivated = (await jobByExternalId(harness, '900001'));
     expect(jobAReactivated.status).toBe('active');
     expect(jobAReactivated.closedAt).toBeNull();
     expect(jobAReactivated.notifiedAt).not.toBeNull();
@@ -429,13 +421,13 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       'Cargo: Pessoa Desenvolvedora Front-end',
     );
     expect(harness.telegram?.delivered[0]).not.toContain(JOB_A.title);
-    expect(harness.jobRepository.findByCompany(COMPANY)).toHaveLength(3);
+    expect((await harness.jobRepository.findByCompany(COMPANY))).toHaveLength(3);
     expect(harness.logger.text()).toContain('[DEBUG] Vaga existente atualizada.');
     expect(harness.logger.text()).toContain('reactivated');
   });
 
   it('consulta vazia bem-sucedida marca todas as vagas ativas como indisponíveis', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [scrapeResult([JOB_A, JOB_B]), scrapeResult([]), scrapeResult([JOB_A])],
     });
 
@@ -452,9 +444,9 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       notificationErrors: 0,
     });
     expect(second.reconciliation?.unavailable).toHaveLength(2);
-    expect(harness.jobRepository.findByCompany(COMPANY)).toHaveLength(2);
+    expect((await harness.jobRepository.findByCompany(COMPANY))).toHaveLength(2);
     for (const externalId of ['900001', '900002']) {
-      const job = jobByExternalId(harness, externalId);
+      const job = (await jobByExternalId(harness, externalId));
       expect(job.status).toBe('unavailable');
       expect(job.closedAt).not.toBeNull();
     }
@@ -469,14 +461,14 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       jobsInserted: 0,
       notificationsSent: 0,
     });
-    expect(jobByExternalId(harness, '900001').status).toBe('active');
-    expect(jobByExternalId(harness, '900001').closedAt).toBeNull();
-    expect(jobByExternalId(harness, '900002').status).toBe('unavailable');
+    expect((await jobByExternalId(harness, '900001')).status).toBe('active');
+    expect((await jobByExternalId(harness, '900001')).closedAt).toBeNull();
+    expect((await jobByExternalId(harness, '900002')).status).toBe('unavailable');
     expect(harness.telegram?.attempts).toEqual([]);
   });
 
   it('falha de conexão após a baseline não altera vagas, não notifica e registra erro', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [
         scrapeResult([JOB_A, JOB_B]),
         new ScrapeError(
@@ -489,7 +481,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
     });
 
     await harness.scanService.runScan('manual');
-    const snapshot = harness.jobRepository.findByCompany(COMPANY);
+    const snapshot = (await harness.jobRepository.findByCompany(COMPANY));
 
     const failed = await harness.scanService.runScan('scheduled');
 
@@ -503,11 +495,11 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       reconciliation: null,
     });
     expect(failed.errorMessage).toContain('ECONNREFUSED');
-    expect(harness.jobRepository.findByCompany(COMPANY)).toEqual(snapshot);
+    expect((await harness.jobRepository.findByCompany(COMPANY))).toEqual(snapshot);
     expect(harness.telegram?.attempts).toEqual([]);
-    expect(harness.jobService.hasCompletedScan(COMPANY)).toBe(true);
+    expect((await harness.jobService.hasCompletedScan(COMPANY))).toBe(true);
 
-    const scan = harness.scanRepository.findById(failed.scanId ?? -1);
+    const scan = (await harness.scanRepository.findById(failed.scanId ?? -1));
     expect(scan).toMatchObject({
       status: 'error',
       isBaseline: false,
@@ -538,7 +530,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
   });
 
   it('falha na primeira consulta não cria baseline; a próxima leitura bem-sucedida vira baseline sem notificar', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [
         new ScrapeError(
           'timeout',
@@ -552,9 +544,9 @@ describe('ScanService (fluxo completo com SQLite)', () => {
     const failed = await harness.scanService.runScan('manual');
 
     expect(failed.status).toBe('error');
-    expect(harness.jobService.hasCompletedScan(COMPANY)).toBe(false);
-    expect(harness.jobRepository.findByCompany(COMPANY)).toEqual([]);
-    expect(harness.scanRepository.findById(failed.scanId ?? -1)).toMatchObject({
+    expect((await harness.jobService.hasCompletedScan(COMPANY))).toBe(false);
+    expect((await harness.jobRepository.findByCompany(COMPANY))).toEqual([]);
+    expect((await harness.scanRepository.findById(failed.scanId ?? -1))).toMatchObject({
       status: 'error',
       isBaseline: false,
       jobsFound: 0,
@@ -570,19 +562,19 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       newJobs: 0,
       notificationsSent: 0,
     });
-    expect(harness.scanRepository.findById(retry.scanId ?? -1)).toMatchObject({
+    expect((await harness.scanRepository.findById(retry.scanId ?? -1))).toMatchObject({
       status: 'success',
       isBaseline: true,
       jobsInserted: 1,
       newJobs: 0,
     });
-    expect(harness.jobService.hasCompletedScan(COMPANY)).toBe(true);
-    expect(jobByExternalId(harness, '900001').notifiedAt).not.toBeNull();
+    expect((await harness.jobService.hasCompletedScan(COMPANY))).toBe(true);
+    expect((await jobByExternalId(harness, '900001')).notifiedAt).not.toBeNull();
     expect(harness.telegram?.attempts).toEqual([]);
   });
 
   it('erro de extração não altera vagas nem cria baseline', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [
         new ScrapeError(
           'extraction',
@@ -608,9 +600,9 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       notificationsSent: 0,
       notificationErrors: 0,
     });
-    expect(harness.jobService.hasCompletedScan(COMPANY)).toBe(false);
-    expect(harness.jobRepository.findByCompany(COMPANY)).toEqual([]);
-    expect(harness.scanRepository.findById(first.scanId ?? -1)).toMatchObject({
+    expect((await harness.jobService.hasCompletedScan(COMPANY))).toBe(false);
+    expect((await harness.jobRepository.findByCompany(COMPANY))).toEqual([]);
+    expect((await harness.scanRepository.findById(first.scanId ?? -1))).toMatchObject({
       status: 'extraction_error',
       isBaseline: false,
       jobsInserted: 0,
@@ -625,22 +617,22 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       newJobs: 0,
       notificationsSent: 0,
     });
-    expect(harness.scanRepository.findById(baseline.scanId ?? -1)).toMatchObject({
+    expect((await harness.scanRepository.findById(baseline.scanId ?? -1))).toMatchObject({
       isBaseline: true,
       jobsInserted: 1,
     });
 
-    const snapshot = harness.jobRepository.findByCompany(COMPANY);
+    const snapshot = (await harness.jobRepository.findByCompany(COMPANY));
     const failed = await harness.scanService.runScan('scheduled');
 
     expect(failed.status).toBe('extraction_error');
     expect(failed.errorMessage).toContain('título da vaga não encontrado');
-    expect(harness.jobRepository.findByCompany(COMPANY)).toEqual(snapshot);
-    expect(jobByExternalId(harness, '900001').status).toBe('active');
+    expect((await harness.jobRepository.findByCompany(COMPANY))).toEqual(snapshot);
+    expect((await jobByExternalId(harness, '900001')).status).toBe('active');
     expect(harness.telegram?.attempts).toEqual([]);
-    expect(harness.jobService.hasCompletedScan(COMPANY)).toBe(true);
-    expect(harness.jobService.getPendingNotifications(COMPANY)).toEqual([]);
-    expect(harness.scanRepository.findById(failed.scanId ?? -1)).toMatchObject({
+    expect((await harness.jobService.hasCompletedScan(COMPANY))).toBe(true);
+    expect((await harness.jobService.getPendingNotifications(COMPANY))).toEqual([]);
+    expect((await harness.scanRepository.findById(failed.scanId ?? -1))).toMatchObject({
       status: 'extraction_error',
       isBaseline: false,
     });
@@ -650,7 +642,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
   });
 
   it('lote em que nenhuma vaga é válida é rejeitado como erro de extração sem marcar vagas como indisponíveis', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [
         scrapeResult([JOB_A]),
         scrapeResult([
@@ -661,7 +653,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
     });
 
     await harness.scanService.runScan('manual');
-    const snapshot = harness.jobRepository.findByCompany(COMPANY);
+    const snapshot = (await harness.jobRepository.findByCompany(COMPANY));
 
     const failed = await harness.scanService.runScan('scheduled');
 
@@ -671,9 +663,9 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       notificationsSent: 0,
     });
     expect(failed.errorMessage).toMatch(/Nenhuma vaga válida/);
-    expect(harness.jobRepository.findByCompany(COMPANY)).toEqual(snapshot);
-    expect(jobByExternalId(harness, '900001').status).toBe('active');
-    expect(harness.scanRepository.findById(failed.scanId ?? -1)).toMatchObject({
+    expect((await harness.jobRepository.findByCompany(COMPANY))).toEqual(snapshot);
+    expect((await jobByExternalId(harness, '900001')).status).toBe('active');
+    expect((await harness.scanRepository.findById(failed.scanId ?? -1))).toMatchObject({
       status: 'extraction_error',
       isBaseline: false,
       jobsFound: 0,
@@ -685,7 +677,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
   });
 
   it('falha no Telegram mantém a vaga pendente e a próxima consulta reenvia somente o que faltou', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [
         scrapeResult([JOB_A]),
         scrapeResult([JOB_A, JOB_B, JOB_C]),
@@ -717,23 +709,23 @@ describe('ScanService (fluxo completo com SQLite)', () => {
     expect(harness.telegram?.attempts[1]).toContain(JOB_C.title);
     expect(harness.telegram?.delivered[0]).toContain(JOB_C.title);
 
-    const jobBPending = jobByExternalId(harness, '900002');
+    const jobBPending = (await jobByExternalId(harness, '900002'));
     expect(jobBPending.notifiedAt).toBeNull();
     expect(jobBPending.notificationAttempts).toBe(1);
     expect(jobBPending.lastNotificationError).toBe(
       'Telegram respondeu HTTP 500: falha simulada',
     );
 
-    const jobC = jobByExternalId(harness, '900003');
+    const jobC = (await jobByExternalId(harness, '900003'));
     expect(jobC.notifiedAt).not.toBeNull();
     expect(jobC.notificationStatus).toBe('sent');
     expect(jobC.notificationAttempts).toBe(1);
     expect(jobC.lastNotificationError).toBeNull();
 
     expect(
-      harness.jobService.getPendingNotifications(COMPANY).map((job) => job.externalId),
+      (await harness.jobService.getPendingNotifications(COMPANY)).map((job) => job.externalId),
     ).toEqual(['900002']);
-    expect(harness.scanRepository.findById(second.scanId ?? -1)).toMatchObject({
+    expect((await harness.scanRepository.findById(second.scanId ?? -1))).toMatchObject({
       notificationErrors: 1,
       newJobs: 2,
       jobsInserted: 2,
@@ -764,12 +756,12 @@ describe('ScanService (fluxo completo com SQLite)', () => {
     expect(harness.telegram?.delivered[1]).toContain(JOB_B.title);
     expect(harness.telegram?.delivered[1]).toContain(`Link: ${JOB_B.url}`);
 
-    const jobBRetried = jobByExternalId(harness, '900002');
+    const jobBRetried = (await jobByExternalId(harness, '900002'));
     expect(jobBRetried.notifiedAt).not.toBeNull();
     expect(jobBRetried.notificationStatus).toBe('sent');
     expect(jobBRetried.notificationAttempts).toBe(2);
     expect(jobBRetried.lastNotificationError).toBeNull();
-    expect(harness.scanRepository.findById(third.scanId ?? -1)).toMatchObject({
+    expect((await harness.scanRepository.findById(third.scanId ?? -1))).toMatchObject({
       notificationErrors: 0,
       newJobs: 0,
       jobsInserted: 0,
@@ -786,7 +778,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
   });
 
   it('vaga que fica indisponível antes do envio tem a pendência resolvida sem notificação', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [
         scrapeResult([JOB_A]),
         scrapeResult([JOB_A, JOB_B]),
@@ -804,9 +796,9 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       notificationsSent: 0,
       notificationErrors: 1,
     });
-    expect(jobByExternalId(harness, '900002').notifiedAt).toBeNull();
+    expect((await jobByExternalId(harness, '900002')).notifiedAt).toBeNull();
     expect(
-      harness.jobService.getPendingNotifications(COMPANY).map((job) => job.externalId),
+      (await harness.jobService.getPendingNotifications(COMPANY)).map((job) => job.externalId),
     ).toEqual(['900002']);
 
     // B desaparece antes de qualquer reenvio.
@@ -822,7 +814,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
     });
     expect(third.reconciliation?.pendingResolved).toBe(1);
 
-    const jobB = jobByExternalId(harness, '900002');
+    const jobB = (await jobByExternalId(harness, '900002'));
     expect(jobB.status).toBe('unavailable');
     expect(jobB.closedAt).not.toBeNull();
     expect(jobB.notifiedAt).not.toBeNull();
@@ -830,7 +822,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
     expect(jobB.lastNotificationError).toContain('indisponível');
     expect(jobB.lastNotificationError).toContain('antes do envio da notificação');
 
-    expect(harness.jobService.getPendingNotifications(COMPANY)).toEqual([]);
+    expect((await harness.jobService.getPendingNotifications(COMPANY))).toEqual([]);
     // Apenas a tentativa falha da segunda consulta; nenhum envio para B.
     expect(harness.telegram?.attempts).toHaveLength(1);
     expect(harness.telegram?.delivered).toEqual([]);
@@ -840,7 +832,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
   });
 
   it('não cria duplicatas para a mesma vaga com URL normalizada equivalente', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [
         scrapeResult([JOB_A, JOB_B]),
         scrapeResult([
@@ -861,9 +853,10 @@ describe('ScanService (fluxo completo com SQLite)', () => {
             location: 'Chapecó - SC',
           },
           {
-            title: 'Vaga realmente nova',
+            title: 'Analista de Suporte Jr',
             url: `${BASE}/vaga/900004`,
             company: COMPANY,
+            location: 'Toledo/PR',
             externalId: '900004',
           },
         ]),
@@ -883,7 +876,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       notificationErrors: 0,
     });
     expect(duplicateScan.reconciliation?.updated).toEqual([]);
-    expect(harness.jobRepository.findByCompany(COMPANY)).toHaveLength(2);
+    expect((await harness.jobRepository.findByCompany(COMPANY))).toHaveLength(2);
     expect(harness.telegram?.attempts).toEqual([]);
 
     const third = await harness.scanService.runScan('scheduled');
@@ -896,25 +889,27 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       notificationsSent: 1,
       notificationErrors: 0,
     });
-    expect(third.reconciliation?.updated).toEqual([]);
+    expect(third.reconciliation?.updated).toMatchObject([
+      { changes: ['location', 'classification'] },
+    ]);
     expect(third.reconciliation?.inserted.map((job) => job.externalId)).toEqual([
       '900004',
     ]);
-    const jobs = harness.jobRepository.findByCompany(COMPANY);
+    const jobs = (await harness.jobRepository.findByCompany(COMPANY));
     expect(jobs).toHaveLength(3);
     expect(
       jobs.filter((job) => job.externalId === '900001'),
     ).toHaveLength(1);
     // A vaga A, que chegou sem externalId, manteve o ID já conhecido.
-    expect(jobByExternalId(harness, '900001').urlNormalized).toBe(
+    expect((await jobByExternalId(harness, '900001')).urlNormalized).toBe(
       `${BASE}/vaga/900001`,
     );
     expect(harness.telegram?.attempts).toHaveLength(1);
-    expect(harness.telegram?.delivered[0]).toContain('Cargo: Vaga realmente nova');
+    expect(harness.telegram?.delivered[0]).toContain('Cargo: Analista de Suporte Jr');
   });
 
   it('atualiza campos alterados sem notificar e preserva descrição/localização quando o candidato não as traz', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [
         scrapeResult([JOB_A]),
         scrapeResult([
@@ -955,9 +950,10 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       'url',
       'description',
       'location',
+      'classification',
     ]);
 
-    let jobA = jobByExternalId(harness, '900001');
+    let jobA = (await jobByExternalId(harness, '900001'));
     expect(jobA).toMatchObject({
       title: 'Desenvolvedor(a) Backend Pleno',
       url: `${BASE}/vaga/900001?origem=site`,
@@ -968,7 +964,9 @@ describe('ScanService (fluxo completo com SQLite)', () => {
     expect(jobA.notifiedAt).not.toBeNull();
     expect(harness.telegram?.attempts).toEqual([]);
     expect(harness.logger.text()).toContain('[DEBUG] Vaga existente atualizada.');
-    expect(harness.logger.text()).toContain('"changes":["title","url","description","location"]');
+    expect(harness.logger.text()).toContain(
+      '"changes":["title","url","description","location","classification"]',
+    );
 
     const third = await harness.scanService.runScan('scheduled');
 
@@ -978,7 +976,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       notificationsSent: 0,
     });
     expect(third.reconciliation?.updated).toEqual([]);
-    jobA = jobByExternalId(harness, '900001');
+    jobA = (await jobByExternalId(harness, '900001'));
     expect(jobA.description).toBe('Descrição atualizada.');
     expect(jobA.location).toBe('Chapecó - SC (Híbrido)');
     expect(jobA.modality).toBe('Híbrido');
@@ -988,7 +986,7 @@ describe('ScanService (fluxo completo com SQLite)', () => {
   });
 
   it('sem Telegram configurado, registra a notificação completa no log e mantém a vaga pendente para envio futuro', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [
         scrapeResult([JOB_A]),
         scrapeResult([JOB_A, JOB_B]),
@@ -1008,11 +1006,11 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       notificationsSent: 0,
       notificationErrors: 0,
     });
-    const jobB = jobByExternalId(harness, '900002');
+    const jobB = (await jobByExternalId(harness, '900002'));
     expect(jobB.notifiedAt).toBeNull();
     expect(jobB.notificationStatus).toBe('pending');
     expect(jobB.notificationAttempts).toBe(0);
-    expect(harness.jobService.getPendingNotifications(COMPANY).map((job) => job.id)).toEqual([
+    expect((await harness.jobService.getPendingNotifications(COMPANY)).map((job) => job.id)).toEqual([
       jobB.id,
     ]);
 
@@ -1040,30 +1038,25 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       notificationsSent: 0,
       notificationErrors: 0,
     });
-    expect(jobByExternalId(harness, '900002').notificationStatus).toBe('pending');
+    expect((await jobByExternalId(harness, '900002')).notificationStatus).toBe('pending');
   });
 
-  it('persistência: histórico e baseline sobrevivem ao fechamento e reabertura do banco', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'jobwatcher-test-'));
-    tempDirs.push(dir);
-    const databasePath = join(dir, 'jobwatcher.sqlite');
-
-    const db1 = openDatabase(databasePath);
-    const firstHarness = createHarness({ db: db1, steps: [scrapeResult([JOB_A])] });
+  it('persistência: histórico e baseline sobrevivem entre execuções', async () => {
+    const db1 = await createTestDatabase();
+    const firstHarness = await createHarness({ db: db1, steps: [scrapeResult([JOB_A])] });
     const first = await firstHarness.scanService.runScan('manual');
     expect(first).toMatchObject({ status: 'success', jobsInserted: 1, newJobs: 0 });
-    expect(firstHarness.jobRepository.findByCompany(COMPANY)).toHaveLength(1);
-    db1.close();
+    expect((await firstHarness.jobRepository.findByCompany(COMPANY))).toHaveLength(1);
 
-    const db2 = openDatabase(databasePath);
-    const secondHarness = createHarness({
-      db: db2,
+    // Novos serviços sobre o mesmo banco, como numa nova execução do workflow.
+    const secondHarness = await createHarness({
+      db: db1,
       steps: [scrapeResult([JOB_A, JOB_B])],
     });
 
-    expect(secondHarness.jobService.hasCompletedScan(COMPANY)).toBe(true);
-    expect(secondHarness.jobRepository.findByCompany(COMPANY)).toHaveLength(1);
-    expect(secondHarness.scanRepository.listByCompany(COMPANY)).toHaveLength(1);
+    expect((await secondHarness.jobService.hasCompletedScan(COMPANY))).toBe(true);
+    expect((await secondHarness.jobRepository.findByCompany(COMPANY))).toHaveLength(1);
+    expect((await secondHarness.scanRepository.listByCompany(COMPANY))).toHaveLength(1);
 
     const second = await secondHarness.scanService.runScan('scheduled');
 
@@ -1075,21 +1068,21 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       notificationsSent: 1,
       notificationErrors: 0,
     });
-    expect(secondHarness.jobRepository.findByCompany(COMPANY)).toHaveLength(2);
-    expect(secondHarness.scanRepository.listByCompany(COMPANY)).toHaveLength(2);
+    expect((await secondHarness.jobRepository.findByCompany(COMPANY))).toHaveLength(2);
+    expect((await secondHarness.scanRepository.listByCompany(COMPANY))).toHaveLength(2);
     expect(secondHarness.telegram?.delivered).toHaveLength(1);
     expect(secondHarness.telegram?.delivered[0]).toContain(JOB_B.title);
-    expect(jobByExternalId(secondHarness, '900001').notifiedAt).not.toBeNull();
-    expect(jobByExternalId(secondHarness, '900001').notificationStatus).toBe(
+    expect((await jobByExternalId(secondHarness, '900001')).notifiedAt).not.toBeNull();
+    expect((await jobByExternalId(secondHarness, '900001')).notificationStatus).toBe(
       'not_required',
     );
-    expect(jobByExternalId(secondHarness, '900002').notifiedAt).not.toBeNull();
-    expect(jobByExternalId(secondHarness, '900002').notificationStatus).toBe('sent');
+    expect((await jobByExternalId(secondHarness, '900002')).notifiedAt).not.toBeNull();
+    expect((await jobByExternalId(secondHarness, '900002')).notificationStatus).toBe('sent');
   });
 
   it('impede execuções simultâneas no próprio ScanService', async () => {
     const gate = deferred<void>();
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [
         async () => {
           await gate.promise;
@@ -1114,13 +1107,13 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       errorMessage: null,
       reconciliation: null,
     });
-    expect(harness.scraper.callCount).toBe(1);
     expect(harness.logger.warningLines().join('\n')).toContain(
       'Verificação ignorada: já existe uma consulta em andamento.',
     );
 
     gate.resolve();
     const first = await firstPromise;
+    expect(harness.scraper.callCount).toBe(1);
 
     expect(first).toMatchObject({
       status: 'success',
@@ -1128,16 +1121,16 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       jobsInserted: 1,
     });
     expect(harness.scanService.isRunning()).toBe(false);
-    expect(harness.scanRepository.listByCompany(COMPANY)).toHaveLength(1);
+    expect((await harness.scanRepository.listByCompany(COMPANY))).toHaveLength(1);
   });
 
   it('erro inesperado do scraper é tratado como falha de consulta, sem alterar vagas', async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       steps: [scrapeResult([JOB_A]), new Error('falha inesperada do scraper')],
     });
 
     await harness.scanService.runScan('manual');
-    const snapshot = harness.jobRepository.findByCompany(COMPANY);
+    const snapshot = (await harness.jobRepository.findByCompany(COMPANY));
 
     const failed = await harness.scanService.runScan('scheduled');
 
@@ -1146,37 +1139,37 @@ describe('ScanService (fluxo completo com SQLite)', () => {
       errorMessage: 'falha inesperada do scraper',
       reconciliation: null,
     });
-    expect(harness.jobRepository.findByCompany(COMPANY)).toEqual(snapshot);
-    expect(harness.scanRepository.findById(failed.scanId ?? -1)?.status).toBe('error');
+    expect((await harness.jobRepository.findByCompany(COMPANY))).toEqual(snapshot);
+    expect((await harness.scanRepository.findById(failed.scanId ?? -1))?.status).toBe('error');
     expect(harness.logger.errorLines().join('\n')).toContain(
       '[ERROR] Falha ao carregar página: falha inesperada do scraper',
     );
     expect(harness.telegram?.attempts).toEqual([]);
   });
 
-  it('marca execuções órfãs como erro na inicialização, sem criar baseline', () => {
-    const harness = createHarness({ steps: [] });
+  it('marca execuções órfãs como erro na inicialização, sem criar baseline', async () => {
+    const harness = await createHarness({ steps: [] });
 
-    const scanId = harness.jobService.startScan({
+    const scanId = (await harness.jobService.startScan({
       company: COMPANY,
       startedAt: '2026-12-27T12:00:00.000Z',
-    });
-    expect(harness.jobService.hasCompletedScan(COMPANY)).toBe(false);
+    }));
+    expect((await harness.jobService.hasCompletedScan(COMPANY))).toBe(false);
 
-    const changed = harness.jobService.failStaleRunningScans(
+    const changed = (await harness.jobService.failStaleRunningScans(
       '2026-12-27T12:05:00.000Z',
-    );
+    ));
 
     expect(changed).toBe(1);
-    expect(harness.scanRepository.findById(scanId)).toMatchObject({
+    expect((await harness.scanRepository.findById(scanId))).toMatchObject({
       status: 'error',
       isBaseline: false,
       finishedAt: '2026-12-27T12:05:00.000Z',
       errorMessage: 'Execução interrompida antes da conclusão.',
     });
-    expect(harness.jobService.hasCompletedScan(COMPANY)).toBe(false);
+    expect((await harness.jobService.hasCompletedScan(COMPANY))).toBe(false);
     expect(
-      harness.jobService.failStaleRunningScans('2026-12-27T12:06:00.000Z'),
+      (await harness.jobService.failStaleRunningScans('2026-12-27T12:06:00.000Z')),
     ).toBe(0);
   });
 });

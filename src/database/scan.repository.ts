@@ -1,4 +1,4 @@
-import type { DbConnection } from './client.js';
+import type { Queryable } from './client.js';
 import type { ScanRecord, ScanStatus } from '../domain/job.js';
 
 interface ScanRow {
@@ -49,86 +49,70 @@ export interface FinishScanInput {
 }
 
 export class ScanRepository {
-  constructor(private readonly db: DbConnection) {}
+  constructor(private readonly db: Queryable) {}
 
-  start(input: StartScanInput): number {
-    const info = this.db
-      .prepare(
-        `INSERT INTO scan_runs (company, started_at, status)
-         VALUES (@company, @startedAt, 'running')`,
-      )
-      .run(input);
-    return Number(info.lastInsertRowid);
+  async start(input: StartScanInput): Promise<number> {
+    const { rows } = await this.db.query<{ id: number }>(
+      `INSERT INTO scan_runs (company, started_at, status)
+       VALUES ($1, $2, 'running') RETURNING id`,
+      [input.company, input.startedAt],
+    );
+    return Number(rows[0]?.id);
   }
 
-  finish(input: FinishScanInput): void {
-    this.db
-      .prepare(
-        `UPDATE scan_runs SET
-          finished_at = @finishedAt,
-          status = @status,
-          jobs_found = @jobsFound,
-          new_jobs = @newJobs,
-          jobs_inserted = @jobsInserted,
-          is_baseline = @isBaseline,
-          notification_errors = @notificationErrors,
-          error_message = @errorMessage
-        WHERE id = @id`,
-      )
-      .run({
-        ...input,
-        isBaseline: input.isBaseline ? 1 : 0,
-      });
+  async finish(input: FinishScanInput): Promise<void> {
+    await this.db.query(
+      `UPDATE scan_runs SET
+        finished_at = $2, status = $3, jobs_found = $4, new_jobs = $5,
+        jobs_inserted = $6, is_baseline = $7, notification_errors = $8,
+        error_message = $9
+      WHERE id = $1`,
+      [
+        input.id, input.finishedAt, input.status, input.jobsFound, input.newJobs,
+        input.jobsInserted, input.isBaseline ? 1 : 0, input.notificationErrors,
+        input.errorMessage,
+      ],
+    );
   }
 
   /**
    * Uma leitura só é considerada concluída quando termina com sucesso,
    * mesmo que a página esteja sem vagas. Falhas não criam baseline.
    */
-  hasCompletedScan(company: string): boolean {
-    const row = this.db
-      .prepare(
-        `SELECT 1 AS found FROM scan_runs
-         WHERE company = ? AND status IN ('success', 'empty')
-         LIMIT 1`,
-      )
-      .get(company) as { found: number } | undefined;
-    return row !== undefined;
+  async hasCompletedScan(company: string): Promise<boolean> {
+    const { rows } = await this.db.query(
+      `SELECT 1 AS found FROM scan_runs
+       WHERE company = $1 AND status IN ('success', 'empty') LIMIT 1`,
+      [company],
+    );
+    return rows.length > 0;
   }
 
   /**
    * Execuções que ficaram como "running" após uma queda abrupta do processo
    * são encerradas como erro na próxima inicialização.
    */
-  failStaleRunning(now: string): number {
-    const info = this.db
-      .prepare(
-        `UPDATE scan_runs
-         SET status = 'error',
-             finished_at = @now,
-             error_message = COALESCE(error_message, 'Execução interrompida antes da conclusão.')
-         WHERE status = 'running'`,
-      )
-      .run({ now });
-    return info.changes;
+  async failStaleRunning(now: string): Promise<number> {
+    const result = await this.db.query(
+      `UPDATE scan_runs
+       SET status = 'error', finished_at = $1,
+           error_message = COALESCE(error_message, 'Execução interrompida antes da conclusão.')
+       WHERE status = 'running'`,
+      [now],
+    );
+    return result.rowCount;
   }
 
-  findById(id: number): ScanRecord | null {
-    const row = this.db.prepare('SELECT * FROM scan_runs WHERE id = ?').get(id) as
-      | ScanRow
-      | undefined;
-    return row ? mapRow(row) : null;
+  async findById(id: number): Promise<ScanRecord | null> {
+    const { rows } = await this.db.query<ScanRow>('SELECT * FROM scan_runs WHERE id = $1', [id]);
+    return rows[0] ? mapRow(rows[0]) : null;
   }
 
-  listByCompany(company: string, limit = 20): ScanRecord[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM scan_runs
-         WHERE company = ?
-         ORDER BY id DESC
-         LIMIT ?`,
-      )
-      .all(company, limit) as ScanRow[];
+  async listByCompany(company: string, limit = 20): Promise<ScanRecord[]> {
+    const { rows } = await this.db.query<ScanRow>(
+      'SELECT * FROM scan_runs WHERE company = $1 ORDER BY id DESC LIMIT $2',
+      [company, limit],
+    );
     return rows.map(mapRow);
   }
 }

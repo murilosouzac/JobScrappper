@@ -208,6 +208,7 @@ export class InsideScraper implements JobScraper {
       title: detail.title,
       url: detailUrl,
       company: this.company,
+      sourceUrl: this.targetUrl,
     };
     if (normalizedUrl === '') {
       // normalizeUrl já valida; a checagem mantém o contrato explícito.

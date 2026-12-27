@@ -1,21 +1,16 @@
-import type Database from 'better-sqlite3';
-
-export const SCHEMA_VERSION = 2;
+import type { Queryable } from './client.js';
 
 /**
- * Esquema SQLite do JobWatcher.
+ * Esquema PostgreSQL do JobWatcher.
  *
- * Chaves de deduplicação:
- *  - (company, external_id) quando a vaga possui identificador externo;
- *  - (company, url_normalized) sempre, como chave alternativa estável.
- *
- * A migração é não destrutiva: colunas novas são adicionadas com ALTER TABLE
- * e os dados existentes são preservados/backfilled.
+ * Deduplicação: (company, external_id) quando há identificador externo e
+ * (company, url_normalized) sempre. Datas são texto ISO 8601 em UTC.
  */
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS jobs (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   company TEXT NOT NULL,
+  source_url TEXT,
   title TEXT NOT NULL,
   url TEXT NOT NULL,
   url_normalized TEXT NOT NULL,
@@ -24,6 +19,10 @@ CREATE TABLE IF NOT EXISTS jobs (
   location TEXT,
   modality TEXT,
   contract_type TEXT,
+  category TEXT,
+  classification TEXT NOT NULL DEFAULT 'non_IT'
+    CHECK (classification IN ('IT', 'non_IT')),
+  classification_reason TEXT,
   published_at TEXT,
   first_seen_at TEXT NOT NULL,
   last_seen_at TEXT NOT NULL,
@@ -48,7 +47,7 @@ CREATE INDEX IF NOT EXISTS idx_jobs_company_status
   ON jobs (company, status);
 
 CREATE TABLE IF NOT EXISTS scan_runs (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   company TEXT NOT NULL,
   started_at TEXT NOT NULL,
   finished_at TEXT,
@@ -63,63 +62,26 @@ CREATE TABLE IF NOT EXISTS scan_runs (
 
 CREATE INDEX IF NOT EXISTS idx_scan_runs_company_started
   ON scan_runs (company, started_at);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_company_notification_status
+  ON jobs (company, notification_status);
 `;
 
-function getJobColumns(db: Database.Database): Set<string> {
-  const rows = db.prepare('PRAGMA table_info(jobs)').all() as Array<{ name: string }>;
-  return new Set(rows.map((row) => row.name));
-}
-
-function ensureJobColumns(db: Database.Database): { addedNotificationStatus: boolean } {
-  const columns = getJobColumns(db);
-  let addedNotificationStatus = false;
-
-  if (!columns.has('modality')) {
-    db.exec('ALTER TABLE jobs ADD COLUMN modality TEXT');
-  }
-  if (!columns.has('contract_type')) {
-    db.exec('ALTER TABLE jobs ADD COLUMN contract_type TEXT');
-  }
-  if (!columns.has('published_at')) {
-    db.exec('ALTER TABLE jobs ADD COLUMN published_at TEXT');
-  }
-  if (!columns.has('notification_status')) {
-    db.exec(`
-      ALTER TABLE jobs ADD COLUMN notification_status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (notification_status IN ('pending', 'sent', 'failed', 'not_required'))
-    `);
-    addedNotificationStatus = true;
+/**
+ * Cria o esquema e aplica alterações aditivas também em bancos Neon que já
+ * tenham sido inicializados pela versão anterior do schema.
+ */
+export async function migrate(db: Queryable): Promise<void> {
+  for (const statement of SCHEMA_SQL.split(';')) {
+    if (statement.trim() !== '') {
+      await db.query(statement);
+    }
   }
 
-  return { addedNotificationStatus };
-}
-
-function backfillNotificationStatus(db: Database.Database): void {
-  db.exec(`
-    UPDATE jobs SET notification_status = CASE
-      WHEN notified_at IS NOT NULL AND notification_attempts > 0 THEN 'sent'
-      WHEN notified_at IS NOT NULL THEN 'not_required'
-      WHEN status = 'unavailable' THEN 'not_required'
-      ELSE 'pending'
-    END
-  `);
-}
-
-export function migrate(db: Database.Database): void {
-  const previousVersion = Number(
-    db.pragma('user_version', { simple: true }) as number,
+  await db.query('ALTER TABLE jobs ADD COLUMN IF NOT EXISTS source_url TEXT');
+  await db.query('ALTER TABLE jobs ADD COLUMN IF NOT EXISTS category TEXT');
+  await db.query(
+    "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS classification TEXT NOT NULL DEFAULT 'non_IT'",
   );
-
-  db.exec(SCHEMA_SQL);
-  const { addedNotificationStatus } = ensureJobColumns(db);
-
-  if (addedNotificationStatus || previousVersion < 2) {
-    backfillNotificationStatus(db);
-  }
-
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_jobs_company_notification_status
-      ON jobs (company, notification_status)
-  `);
-  db.pragma(`user_version = ${SCHEMA_VERSION}`);
+  await db.query('ALTER TABLE jobs ADD COLUMN IF NOT EXISTS classification_reason TEXT');
 }

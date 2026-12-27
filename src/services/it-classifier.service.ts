@@ -55,6 +55,9 @@ const IT_CATEGORY_RULES: readonly CategoryRule[] = [
       /\bsuporte tecnico\b/,
       /\banalista de suporte\b/,
       /\btecnico (?:de |em )?(?:informatica|ti)\b/,
+      /\btecnico de rede(?:s)?\b/,
+      /\binstalador(?:a)?[- ]reparador(?:a)? de linhas de comunicacao de dados\b/,
+      /\bredes de computadores\b/,
       /\bhelp ?desk\b/,
       /\bservice ?desk\b/,
       /\bsuporte n[123]\b/,
@@ -182,26 +185,33 @@ function checkLocationEligibility(job: JobOpportunity): {
 } {
   const locationText = normalizeText(job.location);
   const modalityText = normalizeText(job.modality);
-  const combinedLocation = `${locationText} ${modalityText}`.trim();
+  const combinedLocation = `${locationText} ${modalityText} ${normalizeText(job.description)}`.trim();
 
   if (isRemoteEligible(combinedLocation)) {
     return { eligible: true };
   }
 
-  if (locationText.includes('toledo')) {
+  if (
+    locationText.includes('toledo') &&
+    /\b(?:pr|parana)\b/.test(locationText)
+  ) {
     return { eligible: true };
   }
 
-  for (const city of OTHER_CITIES_PARANA_BR) {
-    if (locationText.includes(city)) {
-      return {
-        eligible: false,
-        reason: `Localidade fora de Toledo/PR e não remota (${job.location ?? city}).`,
-      };
-    }
+  if (!locationText) {
+    return {
+      eligible: false,
+      reason: 'Localidade não informada; somente Toledo/PR ou trabalho remoto é elegível.',
+    };
   }
 
-  return { eligible: true };
+  const outsideToledo = OTHER_CITIES_PARANA_BR.find((city) =>
+    locationText.includes(city),
+  );
+  return {
+    eligible: false,
+    reason: `Localidade fora de Toledo/PR e não remota (${job.location ?? outsideToledo ?? 'não informada'}).`,
+  };
 }
 
 /**

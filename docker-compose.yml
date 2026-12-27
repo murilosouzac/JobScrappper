@@ -9,15 +9,15 @@ services:
     stop_grace_period: 30s
     environment:
       NODE_ENV: production
+      DATABASE_URL: "${DATABASE_URL:?defina DATABASE_URL no .env}"
       SCAN_INTERVAL_HOURS: "${SCAN_INTERVAL_HOURS:-6}"
-      TARGET_COMPANY: "${TARGET_COMPANY:-Inside Systems}"
-      TARGET_URL: "${TARGET_URL:-https://talentus.insidesistemas.ai/carreiras}"
+      TARGET_COMPANY: "${TARGET_COMPANY:-Fiasul}"
+      TARGET_URL: "${TARGET_URL:-https://www.fiasul.com.br/trabalhe-conosco}"
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
       TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
       REQUEST_TIMEOUT_MS: "${REQUEST_TIMEOUT_MS:-20000}"
       LOG_LEVEL: "${LOG_LEVEL:-info}"
-      # Dentro do container o banco e os diagnósticos ficam no volume persistente.
-      DATABASE_PATH: /app/data/jobwatcher.sqlite
+      # Dentro do container os diagnósticos ficam no volume persistente.
       DIAGNOSTICS_DIR: /app/data/diagnostics
       PLAYWRIGHT_HEADLESS: "${PLAYWRIGHT_HEADLESS:-true}"
       BROWSER_CDP_URL: "${BROWSER_CDP_URL:-}"

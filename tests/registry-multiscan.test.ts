@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { openDatabase } from '../src/database/client.js';
+import { createTestDatabase } from './db.js';
 import { JobRepository } from '../src/database/job.repository.js';
 import { ScanRepository } from '../src/database/scan.repository.js';
 import { ScrapeError } from '../src/scrapers/errors.js';
@@ -12,7 +12,7 @@ import { NotificationService } from '../src/services/notification.service.js';
 import { createLogger } from '../src/utils/logger.js';
 
 describe('Company registry e MultiScanService', () => {
-  it('habilita apenas Fiasul por padrão (Inside Systems desabilitada por Cloudflare)', () => {
+  it('habilita Fiasul e a Agência do Trabalhador por padrão (Inside Systems desabilitada por Cloudflare)', () => {
     const scrapers = resolveEnabledScrapers({
       enabledCompanyIds: null,
       context: {
@@ -24,11 +24,14 @@ describe('Company registry e MultiScanService', () => {
       },
     });
 
-    expect(scrapers.map((s) => s.company)).toEqual(['Fiasul']);
+    expect(scrapers.map((s) => s.company)).toEqual([
+      'Fiasul',
+      'Agência do Trabalhador de Toledo',
+    ]);
   });
 
   it('isola falha de uma empresa sem impedir a varredura das demais', async () => {
-    const db = openDatabase(':memory:');
+    const db = await createTestDatabase();
     try {
       const logger = createLogger('silent');
       const jobs = new JobService(
@@ -84,7 +87,7 @@ describe('Company registry e MultiScanService', () => {
         'Fiasul',
       ]);
     } finally {
-      db.close();
+      await db.close();
     }
   });
 });
