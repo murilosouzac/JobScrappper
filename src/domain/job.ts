@@ -2,6 +2,8 @@ export type JobStatus = 'active' | 'unavailable';
 
 export type NotificationStatus = 'pending' | 'sent' | 'failed' | 'not_required';
 
+export type JobClassification = 'IT' | 'non_IT';
+
 /**
  * Oportunidade extraída de uma fonte pública, antes da persistência.
  */
@@ -18,6 +20,14 @@ export interface JobOpportunity {
   /** Data de publicação informada pela página, quando disponível. */
   publishedAt?: string;
   company: string;
+  /** URL da página de origem onde a vaga foi coletada. */
+  sourceUrl?: string;
+  /** Categoria/área da vaga (ex.: Desenvolvimento, Suporte, Indústria). */
+  category?: string;
+  /** Classificação automática de relevância para TI. */
+  classification?: JobClassification;
+  /** Justificativa curta da classificação para auditoria. */
+  classificationReason?: string;
   /** Identificador externo (token da URL); se ausente, a URL normalizada é a chave. */
   externalId?: string;
 }
@@ -33,6 +43,7 @@ export interface NormalizedJobOpportunity extends JobOpportunity {
 export interface JobRecord {
   id: number;
   company: string;
+  sourceUrl: string | null;
   title: string;
   url: string;
   urlNormalized: string;
@@ -41,6 +52,9 @@ export interface JobRecord {
   location: string | null;
   modality: string | null;
   contractType: string | null;
+  category: string | null;
+  classification: JobClassification;
+  classificationReason: string | null;
   publishedAt: string | null;
   firstSeenAt: string;
   lastSeenAt: string;
